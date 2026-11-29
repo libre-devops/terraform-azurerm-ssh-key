@@ -19,7 +19,7 @@ module "tags" {
 
 module "rg" {
   source  = "libre-devops/rg/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_groups = [{ name = local.rg_name, location = local.location, tags = module.tags.tags }]
 }
@@ -29,7 +29,7 @@ module "rg" {
 # purge_protection is off only so the example is disposable.
 module "keyvault" {
   source  = "libre-devops/keyvault/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids[local.rg_name]
   location          = local.location
@@ -81,8 +81,8 @@ module "ssh_key" {
     # Secure defaults: generated RSA 4096, private key vaulted write-only as ssh-<...>-generated.
     "ssh-${var.short}-${var.loc}-${terraform.workspace}-generated" = {}
 
-    # Every storage option: smaller key, custom secret name/format/content type, an expiry, a bumped
-    # write-only version, and per-key tags.
+    # Every storage option: smaller key, custom secret name/format/content type, an expiry (the public
+    # half follows it), a bumped write-only version, per-key tags, and timeouts.
     "ssh_${var.short}_${var.loc}_${terraform.workspace}_tuned" = {
       rsa_bits               = 2048
       secret_name            = "ssh-${var.short}-${var.loc}-${terraform.workspace}-tuned"
@@ -91,6 +91,9 @@ module "ssh_key" {
       secret_expiration_date = "2027-01-01T00:00:00Z"
       value_wo_version       = 2
       tags                   = { Component = "compute" }
+      timeouts               = { create = "45m" }
+      secret_timeouts        = { create = "15m", delete = "15m" }
+      public_secret_timeouts = { create = "15m", delete = "15m" }
     }
 
     # Generated ED25519 (Azure accepts ssh-ed25519 alongside ssh-rsa).

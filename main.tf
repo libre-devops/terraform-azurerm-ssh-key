@@ -25,7 +25,9 @@ ephemeral "tls_private_key" "this" {
   rsa_bits  = each.value.algorithm == "RSA" ? each.value.rsa_bits : null
 }
 
-# The private half: write-only into the vault, never in state, never in the plan.
+# The private half: write-only into the vault, never in state, never in the plan. The ordinary value
+# argument is not set: it would put the private key in state, and keeping it out of state is the
+# module's purpose (an ephemeral value can only reach a write-only argument in any case).
 resource "azurerm_key_vault_secret" "private_key" {
   for_each = local.generated
 
@@ -44,6 +46,13 @@ resource "azurerm_key_vault_secret" "private_key" {
   expiration_date = each.value.secret_expiration_date
   not_before_date = each.value.secret_not_before_date
 
+  timeouts {
+    create = each.value.secret_timeouts.create
+    read   = each.value.secret_timeouts.read
+    update = each.value.secret_timeouts.update
+    delete = each.value.secret_timeouts.delete
+  }
+
   lifecycle {
     precondition {
       condition     = var.key_vault_id != null
@@ -52,7 +61,10 @@ resource "azurerm_key_vault_secret" "private_key" {
   }
 }
 
-# The public half: also written write-only, purely as the state-free bridge to the Azure resource.
+# The public half: also written write-only, purely as the state-free bridge to the Azure resource. The
+# ordinary value argument is not set: the key comes from the ephemeral resource above, and Terraform
+# only lets an ephemeral value reach a write-only argument. Its dates follow the private half's unless
+# set, so both halves of the pair share one validity window.
 resource "azurerm_key_vault_secret" "public_key" {
   for_each = local.generated
 
@@ -63,7 +75,16 @@ resource "azurerm_key_vault_secret" "public_key" {
   value_wo         = ephemeral.tls_private_key.this[each.key].public_key_openssh
   value_wo_version = each.value.value_wo_version
 
-  content_type = "text/plain"
+  content_type    = each.value.public_secret_content_type
+  expiration_date = each.value.public_secret_expiration_date != null ? each.value.public_secret_expiration_date : each.value.secret_expiration_date
+  not_before_date = each.value.public_secret_not_before_date != null ? each.value.public_secret_not_before_date : each.value.secret_not_before_date
+
+  timeouts {
+    create = each.value.public_secret_timeouts.create
+    read   = each.value.public_secret_timeouts.read
+    update = each.value.public_secret_timeouts.update
+    delete = each.value.public_secret_timeouts.delete
+  }
 
   lifecycle {
     precondition {
@@ -93,6 +114,8 @@ data "azurerm_key_vault_secret" "public_key" {
 
 # What the Azure public key resource must follow: the supplied key for bring-your-own entries, the
 # rotation knob for generated ones. Changes here are the only thing that replaces the resource below.
+# This is the module's own latch, not an Azure resource, so triggers_replace and store are not set:
+# nothing replaces the latch itself, and what it holds (a version or a key hash) is not secret.
 resource "terraform_data" "key_revision" {
   for_each = var.ssh_keys
 
@@ -110,6 +133,13 @@ resource "azurerm_ssh_public_key" "this" {
   # nonsensitive() is deliberate: the data source marks every secret value sensitive, but this half is
   # the PUBLIC key, and leaving the taint would force sensitive outputs across the module.
   public_key = each.value.public_key != null ? each.value.public_key : nonsensitive(trimspace(data.azurerm_key_vault_secret.public_key[each.key].value))
+
+  timeouts {
+    create = each.value.timeouts.create
+    read   = each.value.timeouts.read
+    update = each.value.timeouts.update
+    delete = each.value.timeouts.delete
+  }
 
   # The public key is latched once written. The read-back above is deferred to apply whenever
   # anything it depends on has a pending change, which includes routine tag updates (a LastUpdated

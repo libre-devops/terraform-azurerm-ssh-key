@@ -1,6 +1,6 @@
 # Tests for the module. azurerm is mocked (no credentials, no cloud); the tls provider runs for real
 # so ephemeral key generation is exercised. command = apply is used so the ephemeral resource opens
-# and the write-only vault path executes:
+# and the write-only vault path executes; the secret metadata and timeouts runs check the plan:
 #   terraform init -backend=false && terraform test
 
 mock_provider "azurerm" {
@@ -214,5 +214,177 @@ run "key_revision_tracks_rotation_and_byo" {
   assert {
     condition     = terraform_data.key_revision["byo-key"].output == sha256(var.ssh_keys["byo-key"].public_key)
     error_message = "A bring-your-own key's revision should follow the key itself."
+  }
+}
+
+# The secrets' metadata defaults: a PEM content type on the private half, text/plain on the public
+# half, and no expiry or not-before date unless the caller sets one (see the ssh_keys description).
+run "secret_metadata_defaults" {
+  command = plan
+
+  variables {
+    ssh_keys = {
+      ssh_app_key = {}
+    }
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["ssh_app_key"].content_type == "text/plain"
+    error_message = "The public secret content type should default to text/plain."
+  }
+
+  assert {
+    condition = alltrue([
+      azurerm_key_vault_secret.private_key["ssh_app_key"].expiration_date == null,
+      azurerm_key_vault_secret.private_key["ssh_app_key"].not_before_date == null,
+      azurerm_key_vault_secret.public_key["ssh_app_key"].expiration_date == null,
+      azurerm_key_vault_secret.public_key["ssh_app_key"].not_before_date == null,
+    ])
+    error_message = "No secret should get an expiry or not-before date unless the caller sets one."
+  }
+}
+
+# The public half takes the private half's dates unless it is given its own, so both halves of the
+# pair share one validity window.
+run "public_secret_follows_private_dates" {
+  command = plan
+
+  variables {
+    ssh_keys = {
+      follows = {
+        secret_expiration_date = "2027-01-01T00:00:00Z"
+        secret_not_before_date = "2026-01-01T00:00:00Z"
+      }
+      own_dates = {
+        secret_expiration_date        = "2027-01-01T00:00:00Z"
+        public_secret_expiration_date = "2028-01-01T00:00:00Z"
+        public_secret_not_before_date = "2026-06-01T00:00:00Z"
+        public_secret_content_type    = "application/octet-stream"
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["follows"].expiration_date == "2027-01-01T00:00:00Z" && azurerm_key_vault_secret.public_key["follows"].not_before_date == "2026-01-01T00:00:00Z"
+    error_message = "The public secret should follow the private secret's expiry and not-before dates."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["own_dates"].expiration_date == "2028-01-01T00:00:00Z" && azurerm_key_vault_secret.public_key["own_dates"].not_before_date == "2026-06-01T00:00:00Z"
+    error_message = "public_secret_expiration_date and public_secret_not_before_date should reach the public secret."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.private_key["own_dates"].expiration_date == "2027-01-01T00:00:00Z" && azurerm_key_vault_secret.private_key["own_dates"].not_before_date == null
+    error_message = "The public secret's own dates should leave the private secret's alone."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["own_dates"].content_type == "application/octet-stream"
+    error_message = "public_secret_content_type should reach the public secret."
+  }
+}
+
+run "timeouts_reach_resources" {
+  command = plan
+
+  variables {
+    ssh_keys = {
+      generated = {
+        timeouts               = { create = "45m", delete = "40m" }
+        secret_timeouts        = { create = "15m" }
+        public_secret_timeouts = { update = "20m" }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_ssh_public_key.this["generated"].timeouts.create == "45m" && azurerm_ssh_public_key.this["generated"].timeouts.delete == "40m"
+    error_message = "timeouts should reach the Azure SSH public key resource."
+  }
+
+  assert {
+    condition     = azurerm_ssh_public_key.this["generated"].timeouts.read == null && azurerm_ssh_public_key.this["generated"].timeouts.update == null
+    error_message = "Timeouts the caller leaves out should stay unset, so the provider's defaults apply."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.private_key["generated"].timeouts.create == "15m"
+    error_message = "secret_timeouts should reach the private secret."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["generated"].timeouts.update == "20m" && azurerm_key_vault_secret.public_key["generated"].timeouts.create == null
+    error_message = "public_secret_timeouts should reach the public secret, and only it."
+  }
+}
+
+run "timeouts_unset_by_default" {
+  command = plan
+
+  variables {
+    ssh_keys = {
+      generated = {}
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      azurerm_ssh_public_key.this["generated"].timeouts.create == null,
+      azurerm_key_vault_secret.private_key["generated"].timeouts.create == null,
+      azurerm_key_vault_secret.public_key["generated"].timeouts.create == null,
+    ])
+    error_message = "No timeout should be set unless the caller sets one."
+  }
+}
+
+# azurerm takes value_wo_version as an integer, so a fractional one fails the plan here.
+run "rejects_fractional_value_wo_version" {
+  command = plan
+
+  variables {
+    ssh_keys = {
+      generated = { value_wo_version = 1.5 }
+    }
+  }
+
+  expect_failures = [var.ssh_keys]
+}
+
+# Setting a date on a generated key later (as a 4.x deployment that set secret_expiration_date sees
+# on upgrade, when the public half starts to follow it) updates the secrets' metadata in place and
+# leaves the Azure resource, and so every VM using the key, alone.
+run "dates_before" {
+  command = apply
+
+  variables {
+    ssh_keys = {
+      dated = {}
+    }
+  }
+}
+
+run "dates_after_leave_azure_key_alone" {
+  command = apply
+
+  variables {
+    ssh_keys = {
+      dated = { secret_expiration_date = "2027-01-01T00:00:00Z" }
+    }
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["dated"].expiration_date == "2027-01-01T00:00:00Z"
+    error_message = "The public secret should take the new expiry."
+  }
+
+  assert {
+    condition     = azurerm_ssh_public_key.this["dated"].id == run.dates_before.ids["dated"]
+    error_message = "A date change should not replace the Azure SSH public key resource."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.public_key["dated"].id == run.dates_before.public_key_secret_ids["dated"]
+    error_message = "A date change should update the public secret in place, not replace it."
   }
 }

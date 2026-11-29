@@ -43,17 +43,39 @@ ephemeral instance, so they always match) and the Azure resource follows. The mo
 private key material, and none exists in state to export.
 
 Vault secret conveniences: names default to the key name with underscores dashed (vault names forbid
-underscores), `secret_format` picks PEM (default), OpenSSH, or PKCS#8, and content type, expiry, and
-not-before pass through. Outputs cover ids, zipmap, OpenSSH public key text (what a VM's
-`admin_ssh_key` consumes), fingerprints, and the vaulted secret ids. The resource group is passed by
-id and parsed.
+underscores), `secret_format` picks PEM (default), OpenSSH, or PKCS#8, and each half takes its own
+content type (`application/x-pem-file` and `text/plain` by default), expiry and not-before date. The
+public half's dates follow the private half's unless you set `public_secret_expiration_date` or
+`public_secret_not_before_date`, so both halves of a pair share one validity window. Outputs cover
+ids, zipmap, OpenSSH public key text (what a VM's `admin_ssh_key` consumes), and the vaulted secret
+ids. The resource group is passed by id and parsed.
+
+**No expiry by default.** Key Vault treats a secret's expiry as informational (reads still work after
+it), a fixed date in the module would go stale, and one worked out on each run would rewrite the
+secrets on every apply. Rotating replaces the Azure resource, and so every VM using the key, which is
+your decision rather than a timer's. Set `secret_expiration_date` where a policy needs one (for
+example Azure Policy's "Key Vault secrets should have an expiration date"), and the public half
+follows it.
+
+Every argument and block of the three Azure resources can be set through an input, except these,
+left out on purpose:
+
+- the secrets' ordinary `value`: both halves are written through the write-only `value_wo`, which
+  keeps the private key out of state (the module's purpose), and Terraform only lets the ephemeral
+  key reach a write-only argument;
+- `triggers_replace` and `store` on `terraform_data.key_revision`, the module's own latch (not an
+  Azure resource): nothing replaces the latch itself, and what it holds is not secret.
+
+**Timeouts:** each `ssh_keys` entry takes `timeouts` for the Azure SSH public key resource, and
+`secret_timeouts` / `public_secret_timeouts` for the private and public secrets. Every key is
+optional with no default, so the provider's own default applies unless you set one.
 
 ## Usage
 
 ```hcl
 module "ssh_key" {
   source  = "libre-devops/ssh-key/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
@@ -73,12 +95,36 @@ module "ssh_key" {
 }
 ```
 
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0` (Terraform `>= 1.11.0` as before). No
+input is renamed or removed, so a 4.x call works unchanged: there is nothing a caller must change.
+azurerm 5 changed neither `azurerm_ssh_public_key` nor `azurerm_key_vault_secret`.
+
+One behaviour changes: the public key secret now takes the private key secret's
+`secret_expiration_date` and `secret_not_before_date` unless it is given its own. A 4.x deployment
+that set either sees the public secret updated in place on the first apply; the key, the secrets'
+values and the Azure resource are not replaced. Set `public_secret_expiration_date` or
+`public_secret_not_before_date` to give the public half other dates.
+
+`value_wo_version` must be a whole number, since azurerm's argument is an integer; a fractional value
+now fails the plan with the module's own message.
+
+The new inputs are all optional, per `ssh_keys` entry: `public_secret_content_type` (default
+`text/plain`, the value 4.x always used), `public_secret_expiration_date`,
+`public_secret_not_before_date`, `timeouts`, `secret_timeouts` and `public_secret_timeouts`.
+
+azurerm 5 also registers no resource providers by default. The subscription needs
+`Microsoft.Compute` registered (and `Microsoft.KeyVault` for the vault); list them in the provider's
+`resource_providers_to_register`, as the examples do.
+
 ## Examples
 
 - [`examples/minimal`](./examples/minimal) - a bring-your-own public key (no vault needed).
 - [`examples/complete`](./examples/complete) - the full surface: a generated key with the secure
   defaults, a generated key exercising every storage option (format, name, content type, expiry,
-  rotation version, per-key tags), and a bring-your-own key, with the vault the private keys land in.
+  rotation version, per-key tags, timeouts), and a bring-your-own key, with the vault the private
+  keys land in.
 
 ## Developing
 
@@ -89,7 +135,8 @@ just with `brew install just`, or `uv tool add rust-just` then `uv run just <rec
 
 Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
 PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
-`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
+`just schema-coverage` (every provider argument and block exposed; needs uv), `just plan`,
+`just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
 plan/apply/destroy recipes mirror the action, including the storage firewall dance; `just e2e`
 applies an example then always destroys it, defaulting to `minimal`, so nothing is left running).
 Releasing is also `just`:

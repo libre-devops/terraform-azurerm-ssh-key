@@ -43,17 +43,39 @@ ephemeral instance, so they always match) and the Azure resource follows. The mo
 private key material, and none exists in state to export.
 
 Vault secret conveniences: names default to the key name with underscores dashed (vault names forbid
-underscores), `secret_format` picks PEM (default), OpenSSH, or PKCS#8, and content type, expiry, and
-not-before pass through. Outputs cover ids, zipmap, OpenSSH public key text (what a VM's
-`admin_ssh_key` consumes), fingerprints, and the vaulted secret ids. The resource group is passed by
-id and parsed.
+underscores), `secret_format` picks PEM (default), OpenSSH, or PKCS#8, and each half takes its own
+content type (`application/x-pem-file` and `text/plain` by default), expiry and not-before date. The
+public half's dates follow the private half's unless you set `public_secret_expiration_date` or
+`public_secret_not_before_date`, so both halves of a pair share one validity window. Outputs cover
+ids, zipmap, OpenSSH public key text (what a VM's `admin_ssh_key` consumes), and the vaulted secret
+ids. The resource group is passed by id and parsed.
+
+**No expiry by default.** Key Vault treats a secret's expiry as informational (reads still work after
+it), a fixed date in the module would go stale, and one worked out on each run would rewrite the
+secrets on every apply. Rotating replaces the Azure resource, and so every VM using the key, which is
+your decision rather than a timer's. Set `secret_expiration_date` where a policy needs one (for
+example Azure Policy's "Key Vault secrets should have an expiration date"), and the public half
+follows it.
+
+Every argument and block of the three Azure resources can be set through an input, except these,
+left out on purpose:
+
+- the secrets' ordinary `value`: both halves are written through the write-only `value_wo`, which
+  keeps the private key out of state (the module's purpose), and Terraform only lets the ephemeral
+  key reach a write-only argument;
+- `triggers_replace` and `store` on `terraform_data.key_revision`, the module's own latch (not an
+  Azure resource): nothing replaces the latch itself, and what it holds is not secret.
+
+**Timeouts:** each `ssh_keys` entry takes `timeouts` for the Azure SSH public key resource, and
+`secret_timeouts` / `public_secret_timeouts` for the private and public secrets. Every key is
+optional with no default, so the provider's own default applies unless you set one.
 
 ## Usage
 
 ```hcl
 module "ssh_key" {
   source  = "libre-devops/ssh-key/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
@@ -73,12 +95,36 @@ module "ssh_key" {
 }
 ```
 
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0` (Terraform `>= 1.11.0` as before). No
+input is renamed or removed, so a 4.x call works unchanged: there is nothing a caller must change.
+azurerm 5 changed neither `azurerm_ssh_public_key` nor `azurerm_key_vault_secret`.
+
+One behaviour changes: the public key secret now takes the private key secret's
+`secret_expiration_date` and `secret_not_before_date` unless it is given its own. A 4.x deployment
+that set either sees the public secret updated in place on the first apply; the key, the secrets'
+values and the Azure resource are not replaced. Set `public_secret_expiration_date` or
+`public_secret_not_before_date` to give the public half other dates.
+
+`value_wo_version` must be a whole number, since azurerm's argument is an integer; a fractional value
+now fails the plan with the module's own message.
+
+The new inputs are all optional, per `ssh_keys` entry: `public_secret_content_type` (default
+`text/plain`, the value 4.x always used), `public_secret_expiration_date`,
+`public_secret_not_before_date`, `timeouts`, `secret_timeouts` and `public_secret_timeouts`.
+
+azurerm 5 also registers no resource providers by default. The subscription needs
+`Microsoft.Compute` registered (and `Microsoft.KeyVault` for the vault); list them in the provider's
+`resource_providers_to_register`, as the examples do.
+
 ## Examples
 
 - [`examples/minimal`](./examples/minimal) - a bring-your-own public key (no vault needed).
 - [`examples/complete`](./examples/complete) - the full surface: a generated key with the secure
   defaults, a generated key exercising every storage option (format, name, content type, expiry,
-  rotation version, per-key tags), and a bring-your-own key, with the vault the private keys land in.
+  rotation version, per-key tags, timeouts), and a bring-your-own key, with the vault the private
+  keys land in.
 
 ## Developing
 
@@ -89,7 +135,8 @@ just with `brew install just`, or `uv tool add rust-just` then `uv run just <rec
 
 Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
 PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
-`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
+`just schema-coverage` (every provider argument and block exposed; needs uv), `just plan`,
+`just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
 plan/apply/destroy recipes mirror the action, including the storage firewall dance; `just e2e`
 applies an example then always destroys it, defaulting to `minimal`, so nothing is left running).
 Releasing is also `just`:
@@ -120,16 +167,16 @@ The Requirements, Providers, Inputs, Outputs, and Resources below are generated 
 ## Requirements
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.11.0, < 2.0.0 |
-| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.23.0, < 5.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
 | <a name="requirement_tls"></a> [tls](#requirement\_tls) | >= 4.1.0, < 5.0.0 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
-| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 4.23.0, < 5.0.0 |
+| ---- | ------- |
+| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 5.0.0, < 6.0.0 |
 | <a name="provider_terraform"></a> [terraform](#provider\_terraform) | n/a |
 
 ## Modules
@@ -139,7 +186,7 @@ No modules.
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [azurerm_key_vault_secret.private_key](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/key_vault_secret) | resource |
 | [azurerm_key_vault_secret.public_key](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/key_vault_secret) | resource |
 | [azurerm_ssh_public_key.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/ssh_public_key) | resource |
@@ -149,17 +196,17 @@ No modules.
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_key_vault_id"></a> [key\_vault\_id](#input\_key\_vault\_id) | The Key Vault generated key material lives in: both halves are written as write-only secrets, and the public half is read back to feed the Azure resource. Required when any key is generated (bring-your-own keys need no vault). | `string` | `null` | no |
 | <a name="input_location"></a> [location](#input\_location) | Azure region for the SSH public key resources. | `string` | n/a | yes |
 | <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group to create the SSH public key resources in. The name is parsed from it (pass the rg module's ids output). | `string` | n/a | yes |
-| <a name="input_ssh_keys"></a> [ssh\_keys](#input\_ssh\_keys) | The SSH keys to manage, keyed by the Azure SSH public key resource name. Two modes per entry:<br/><br/>- Bring your own: set public\_key (ssh-rsa at 2048-bit or larger, or ssh-ed25519) and only the Azure<br/>  public key resource is created; no private key exists anywhere.<br/>- Generate (when public\_key is null, the default): the key pair is generated EPHEMERALLY (never in<br/>  plan or state) and both halves are written into key\_vault\_id through the provider's write-only<br/>  value\_wo argument; the public half is read back (public material, safe to persist) to create the<br/>  Azure public key resource. algorithm picks RSA (default; size via rsa\_bits, default 4096, minimum<br/>  2048 per Azure) or ED25519. Rotation is one knob: bump value\_wo\_version and a freshly generated<br/>  pair replaces both secrets and the Azure resource's key. The module deliberately exports NO private<br/>  key material.<br/><br/>Generated-key attributes: algorithm and rsa\_bits; secret\_name (defaults to the key name with underscores dashed,<br/>since vault secret names forbid underscores); public\_secret\_name (defaults to the private name with a<br/>-pub suffix); secret\_format for the private half (pem, openssh, or pkcs8; default pem);<br/>secret\_content\_type; secret\_expiration\_date / secret\_not\_before\_date; value\_wo\_version (bump to<br/>rotate the pair). tags merge over the module tags on the Azure resource and the secrets. | <pre>map(object({<br/>    public_key = optional(string)<br/>    algorithm  = optional(string, "RSA")<br/>    rsa_bits   = optional(number, 4096)<br/><br/>    secret_name            = optional(string)<br/>    public_secret_name     = optional(string)<br/>    secret_format          = optional(string, "pem")<br/>    secret_content_type    = optional(string, "application/x-pem-file")<br/>    secret_expiration_date = optional(string)<br/>    secret_not_before_date = optional(string)<br/>    value_wo_version       = optional(number, 1)<br/><br/>    tags = optional(map(string))<br/>  }))</pre> | `{}` | no |
+| <a name="input_ssh_keys"></a> [ssh\_keys](#input\_ssh\_keys) | The SSH keys to manage, keyed by the Azure SSH public key resource name. Two modes per entry:<br/><br/>- Bring your own: set public\_key (ssh-rsa at 2048-bit or larger, or ssh-ed25519) and only the Azure<br/>  public key resource is created; no private key exists anywhere.<br/>- Generate (when public\_key is null, the default): the key pair is generated EPHEMERALLY (never in<br/>  plan or state) and both halves are written into key\_vault\_id through the provider's write-only<br/>  value\_wo argument; the public half is read back (public material, safe to persist) to create the<br/>  Azure public key resource. algorithm picks RSA (default; size via rsa\_bits, default 4096, minimum<br/>  2048 per Azure) or ED25519. Rotation is one knob: bump value\_wo\_version and a freshly generated<br/>  pair replaces both secrets and the Azure resource's key. The module deliberately exports NO private<br/>  key material.<br/><br/>Generated-key attributes: algorithm and rsa\_bits; secret\_name (defaults to the key name with underscores dashed,<br/>since vault secret names forbid underscores); public\_secret\_name (defaults to the private name with a<br/>-pub suffix); secret\_format for the private half (pem, openssh, or pkcs8; default pem);<br/>secret\_content\_type (default application/x-pem-file) and public\_secret\_content\_type (default<br/>text/plain); secret\_expiration\_date / secret\_not\_before\_date (RFC 3339, for example<br/>2027-01-01T00:00:00Z); public\_secret\_expiration\_date / public\_secret\_not\_before\_date (default: the<br/>private half's dates, so both halves share one validity window); value\_wo\_version (bump to rotate the<br/>pair). tags merge over the module tags on the Azure resource and the secrets.<br/><br/>No expiry is set by default. Key Vault treats a secret's expiry as informational (reads still work<br/>after it), a fixed date in the module would go stale, and one worked out each run would rewrite the<br/>secrets on every apply; rotating replaces the Azure resource and so every VM using the key, which is<br/>the caller's decision. Set secret\_expiration\_date where a policy needs one, and the public half<br/>follows it.<br/><br/>timeouts sets the Azure SSH public key resource's create, read, update and delete timeouts;<br/>secret\_timeouts and public\_secret\_timeouts set those of the private and public secrets. Each key left<br/>unset uses the provider's default. | <pre>map(object({<br/>    public_key = optional(string)<br/>    algorithm  = optional(string, "RSA")<br/>    rsa_bits   = optional(number, 4096)<br/><br/>    secret_name                   = optional(string)<br/>    public_secret_name            = optional(string)<br/>    secret_format                 = optional(string, "pem")<br/>    secret_content_type           = optional(string, "application/x-pem-file")<br/>    public_secret_content_type    = optional(string, "text/plain")<br/>    secret_expiration_date        = optional(string)<br/>    secret_not_before_date        = optional(string)<br/>    public_secret_expiration_date = optional(string)<br/>    public_secret_not_before_date = optional(string)<br/>    value_wo_version              = optional(number, 1)<br/><br/>    tags = optional(map(string))<br/><br/>    timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>    secret_timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>    public_secret_timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to every SSH public key resource (merged with any per-key tags). | `map(string)` | `{}` | no |
 
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | <a name="output_ids"></a> [ids](#output\_ids) | Map of key name to Azure SSH public key resource id. |
 | <a name="output_ids_zipmap"></a> [ids\_zipmap](#output\_ids\_zipmap) | Map of key name to { name, id }, for easy composition with other modules. |
 | <a name="output_names"></a> [names](#output\_names) | Map of key name to name (convenience passthrough). |

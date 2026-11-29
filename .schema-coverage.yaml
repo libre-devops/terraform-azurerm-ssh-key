@@ -1,0 +1,15 @@
+# Provider arguments and blocks this module deliberately does not expose.
+#
+# `just schema-coverage` (and CI) compares every resource in the module with the provider schema and
+# fails on any argument or block the module does not set, any deprecated or removed one it still
+# sets, and a missing timeouts block. A gap left on purpose is listed here with the reason, so the
+# decision is reviewed in the pull request. path is the resource type, then the argument or block,
+# with nested blocks separated by dots. An entry that no longer matches a gap fails the check too.
+
+exclusions:
+  - path: azurerm_key_vault_secret.value
+    reason: >-
+      Both secrets are written through the write-only value_wo instead. For the private key, value
+      would store it in state, and keeping it out is this module's purpose. Both halves come from
+      an ephemeral tls_private_key, and Terraform only lets an ephemeral value reach a write-only
+      argument.
